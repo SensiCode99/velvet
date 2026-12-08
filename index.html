@@ -4,6 +4,40 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
 <title>Velvet — a SENSICODE99 game</title>
+<link rel="icon" type="image/x-icon" href="favicon.ico">
+<link rel="icon" type="image/png" sizes="64x64" href="favicon.png">
+<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
+<link rel="canonical" href="https://games.sensicode99.com/velvet/">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "VideoGame",
+  "name": "Velvet",
+  "url": "https://games.sensicode99.com/velvet/",
+  "description": "Velvet: a free browser fine-dining bartending game. Precision pours, perfect dilution, delicate garnishes. Three steps, one chance each, judged to the point. No downloads, no sign-ups.",
+  "genre": "Fine Dining",
+  "gamePlatform": "Web browser",
+  "applicationCategory": "Game",
+  "operatingSystem": "Any (web browser)",
+  "image": "https://games.sensicode99.com/velvet/og.png",
+  "author": {
+    "@type": "Person",
+    "name": "Richard Ceglarski"
+  },
+  "publisher": {
+    "@type": "Organization",
+    "name": "SENSICODE99",
+    "url": "https://sensicode99.com/"
+  },
+  "offers": {
+    "@type": "Offer",
+    "price": "0",
+    "priceCurrency": "USD",
+    "availability": "https://schema.org/InStock"
+  }
+}
+</script>
+
 <!-- Open Graph / Twitter Card -->
 <meta property="og:type" content="website">
 <meta property="og:title" content="Velvet">
@@ -96,6 +130,152 @@
     } catch (e) { /* private mode */ }
   }
 
+  /* ============ SENSICODE99 global tracker (fire-and-forget) ============
+     Anonymous play/time reporting + the Top-10 leaderboard initials flow.
+     A dead or blocked tracker changes nothing: every call is wrapped. */
+  var TRACKER_URL = 'https://sensicode99-stats.sensimillhai.workers.dev';
+  var TRK_ID = 'velvet';
+  var trkPending = 0;   /* seconds of play not yet reported */
+  var trkRunWave = 0;   /* mount-fund-defense only: highest wave cleared this run */
+  function trkSend(payload) {
+    try {
+      var body = JSON.stringify(payload);
+      if (navigator.sendBeacon) {
+        navigator.sendBeacon(TRACKER_URL + '/report', new Blob([body], { type: 'text/plain' }));
+      } else if (window.fetch) {
+        fetch(TRACKER_URL + '/report', { method: 'POST', body: body, keepalive: true, headers: { 'Content-Type': 'text/plain' } }).then(function () {}, function () {});
+      }
+    } catch (e) { /* tracker is optional — the game plays on */ }
+  }
+  function trkPlay() { trkSend({ game: TRK_ID, play: 1, seconds: 0 }); }
+  function trkTick(add) {
+    if (!(add > 0)) return;
+    trkPending += add;
+    if (trkPending >= 30) {
+      var chunk = Math.floor(trkPending / 30) * 30;
+      trkPending -= chunk;
+      trkSend({ game: TRK_ID, seconds: chunk });
+    }
+  }
+  function trkFlush() {
+    var whole = Math.floor(trkPending);
+    if (whole > 0) { trkPending -= whole; trkSend({ game: TRK_ID, seconds: whole }); }
+  }
+  if (window.addEventListener) window.addEventListener('pagehide', trkFlush);
+  function trkGameOver(score, label) {
+    trkFlush();
+    trkSend({ game: TRK_ID, seconds: 0, score: score, bestLabel: label });
+    trkBoardPrompt(score, label);
+  }
+  function trkFetchStats(cb) {
+    var done = false;
+    function finish(data) { if (!done) { done = true; cb(data); } }
+    try {
+      if (!window.fetch) { finish(null); return; }
+      setTimeout(function () { finish(null); }, 3000);
+      fetch(TRACKER_URL + '/stats', { cache: 'no-store' }).then(function (r) {
+        if (!r.ok) throw new Error('stats');
+        return r.json();
+      }).then(function (data) { finish(data); }).catch(function () { finish(null); });
+    } catch (e) { finish(null); }
+  }
+  function trkBoardPrompt(score, label) {
+    try {
+      if (!(score > 0)) return;
+      trkFetchStats(function (data) {
+        if (!data || !data.boards) return;
+        var board = data.boards[TRK_ID] || [];
+        var qualifies = board.length < 10 || score > board[board.length - 1].score;
+        if (qualifies) trkShowInitials(score, label);
+      });
+    } catch (e) { /* silent */ }
+  }
+    function trkClaimName(name) {
+    /* Members club: if this device plays under `name` but has no member
+       number yet, claim it (or fetch the number) — fire-and-forget. A taken
+       name or a dead tracker is ignored silently; the claim surfaces on the
+       hub / leaderboards pages handle the messaging. */
+    try {
+      var user = '', no = '';
+      try { user = localStorage.getItem('sensicode99_username') || ''; } catch (e) {}
+      try { no = localStorage.getItem('sensicode99_member_no') || ''; } catch (e) {}
+      if (no) return;
+      if (user && user !== name) return;
+      if (!window.fetch) return;
+      fetch(TRACKER_URL + '/register', { method: 'POST', body: JSON.stringify({ name: name }), headers: { 'Content-Type': 'text/plain' } })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (res) {
+          if (res && res.ok) {
+            try {
+              if (!user) localStorage.setItem('sensicode99_username', res.name || name);
+              if (typeof res.memberNo === 'number') localStorage.setItem('sensicode99_member_no', String(res.memberNo));
+            } catch (e) {}
+          }
+        })
+        .catch(function () { /* silent */ });
+    } catch (e) { /* silent */ }
+  }
+  function trkShowInitials(score, label) {
+    try {
+      if (document.getElementById('trkOverlay')) return;
+      var last = '';
+      try { last = localStorage.getItem('sensicode99_username') || localStorage.getItem(TRK_ID + '_initials') || ''; } catch (e) {}
+      var ov = document.createElement('div');
+      ov.id = 'trkOverlay';
+      ov.setAttribute('style', 'position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:9999;background:#0d1420;border:2px solid #ffd94d;border-radius:12px;padding:14px 16px;color:#e8edf5;font-family:ui-monospace,Menlo,Consolas,monospace;text-align:center;box-shadow:0 10px 34px rgba(0,0,0,.55);max-width:92vw;');
+      var head = document.createElement('div');
+      head.textContent = '🏆 TOP 10 — ENTER YOUR NAME';
+      head.setAttribute('style', 'font-size:15px;letter-spacing:.12em;margin-bottom:8px;');
+      ov.appendChild(head);
+      var row = document.createElement('div');
+      var input = document.createElement('input');
+      input.type = 'text';
+      input.maxLength = 10;
+      input.placeholder = 'YOUR NAME';
+      input.value = last;
+      input.setAttribute('style', 'width:230px;font-size:22px;text-align:center;letter-spacing:.18em;text-transform:uppercase;font-family:inherit;background:#131a28;color:#ffd94d;border:1px solid #26334d;border-radius:8px;padding:6px 4px 6px 10px;');
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = 'SAVE';
+      btn.setAttribute('style', 'margin-left:10px;font-size:16px;font-family:inherit;letter-spacing:.1em;background:#ffd94d;color:#0d1420;border:0;border-radius:8px;padding:9px 16px;cursor:pointer;font-weight:700;');
+      var close = document.createElement('button');
+      close.type = 'button';
+      close.textContent = '✕';
+      close.setAttribute('style', 'margin-left:8px;font-size:14px;background:transparent;color:#9fb0c7;border:0;cursor:pointer;');
+      close.onclick = function () { if (ov.parentNode) ov.parentNode.removeChild(ov); };
+      btn.onclick = function () {
+        btn.disabled = true;
+        var name = (input.value || '').toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 10) || 'ACE';
+        try { localStorage.setItem(TRK_ID + '_initials', name); } catch (e) {}
+        trkClaimName(name);
+        function finish(msg) {
+          ov.innerHTML = '';
+          var line = document.createElement('div');
+          line.textContent = msg;
+          line.setAttribute('style', 'font-size:16px;letter-spacing:.08em;');
+          ov.appendChild(line);
+          setTimeout(function () { if (ov.parentNode) ov.parentNode.removeChild(ov); }, 4200);
+        }
+        try {
+          fetch(TRACKER_URL + '/report', { method: 'POST', body: JSON.stringify({ game: TRK_ID, board: { name: name, score: score, label: label } }), headers: { 'Content-Type': 'text/plain' } })
+            .then(function (r) { if (!r.ok) throw new Error('post'); return r.json(); })
+            .then(function (res) {
+              if (res && typeof res.rank === 'number' && res.rank > 0) finish('🏆 #' + res.rank + ' on the board!');
+              else if (res && res.rank === -1) finish("So close — didn't crack the Top 10");
+              else if (ov.parentNode) ov.parentNode.removeChild(ov);
+            })
+            .catch(function () { if (ov.parentNode) ov.parentNode.removeChild(ov); });
+        } catch (e) { if (ov.parentNode) ov.parentNode.removeChild(ov); }
+      };
+      row.appendChild(input);
+      row.appendChild(btn);
+      row.appendChild(close);
+      ov.appendChild(row);
+      document.body.appendChild(ov);
+      try { input.focus(); input.select(); } catch (e) {}
+    } catch (e) { /* silent */ }
+  }
+
   /* ============================== canvas ============================== */
   var W = 960, H = 540;
   var canvas = document.getElementById('game');
@@ -136,6 +316,7 @@
     playSeconds = 0; statTick = 0;
     newGuest();
     saveStats(function (s) { s.plays += 1; s.lastPlayed = new Date().toISOString(); });
+    trkPlay();
   }
   function endService() {
     state = 'over';
@@ -144,6 +325,7 @@
     saveStats(function (s) {
       if (earnings > s.best) { s.best = earnings; s.bestLabel = '$' + earnings + ' earned'; }
     });
+    trkGameOver(earnings, '$' + earnings + ' earned');
   }
   function sentBack(why) {
     rep -= 1;
@@ -227,6 +409,7 @@
     if (statTick >= 5) {
       var add = Math.floor(playSeconds); playSeconds -= add; statTick = 0;
       if (add > 0) saveStats(function (s) { s.seconds += add; });
+      trkTick(add);
     }
   }
 
