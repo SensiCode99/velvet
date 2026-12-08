@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Velvet — a SENSICODE99 game</title>
+<meta name="description" content="Velvet: a free browser fine-dining bartending game. Precision pours, perfect dilution, delicate garnishes. Three steps, one chance each, judged to the point. No downloads, no sign-ups.">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: #070a12; color: #e8edf5;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    display: flex; flex-direction: column; align-items: center;
+    padding: 18px 12px 28px;
+    background-image: radial-gradient(1100px 500px at 50% -8%, rgba(47,110,74,.16), transparent 60%),
+                      radial-gradient(900px 480px at 85% 0%, rgba(217,164,65,.10), transparent 55%);
+  }
+  header.top { text-align: center; margin-bottom: 10px; }
+  header.top h1 { margin: 0; font-size: 26px; letter-spacing: 3px; font-weight: 900; }
+  header.top h1 .neon { color: #d9a441; text-shadow: 0 0 16px rgba(217,164,65,.7); }
+  header.top p { margin: 4px 0 0; color: #9fb0c7; font-size: 13.5px; }
+  header.top a { color: #6ea8ff; }
+  #wrap { width: min(96vw, 980px); }
+  canvas {
+    display: block; width: 100%; height: auto; border-radius: 16px;
+    border: 1px solid #26334d; background: #0b0f17;
+    box-shadow: 0 24px 60px rgba(0,0,0,.55);
+    touch-action: none; cursor: pointer;
+    -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none;
+  }
+  .hint { text-align: center; color: #5f7089; font-size: 12.5px; margin-top: 10px; line-height: 1.6; }
+  footer { margin-top: 12px; color: #5f7089; font-size: 12.5px; text-align: center; }
+  footer a { color: #9fb0c7; }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>VEL<span class="neon">VET</span></h1>
+  <p>A <a href="https://sensicode99.com">SENSICODE99</a> game · fine dining bartending · precision is the whole menu</p>
+</header>
+
+<div id="wrap">
+  <canvas id="game" width="960" height="540" aria-label="Velvet fine dining bartending game"></canvas>
+  <p class="hint">Step 1 — HOLD to pour, release inside the target band. Step 2 — tap to stop the needle in the gold.<br>
+  Step 3 — tap to set the garnish down gently, right on the rim. Every step is scored.</p>
+</div>
+
+<footer>
+  Free in your browser · no downloads · <a href="https://games.sensicode99.com">More SENSICODE99 games</a>
+</footer>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ============================== data ============================== */
+  var DRINKS = [
+    { name: 'Smoked Old Fashioned', price: 28, spirit: 'bourbon', pour: 2.0, tech: 'Stirred', zone: 0.50, garnish: '🍊', garnishName: 'expressed coin',
+      line: 'Precisely two ounces. Stirred to silk. The coin, expressed — never dropped.' },
+    { name: 'Crystal Martini', price: 30, spirit: 'gin', pour: 2.5, tech: 'Stirred', zone: 0.32, garnish: '🫒', garnishName: 'single olive',
+      line: 'Two and a half, ice cold, crystal clear. One olive. Exactly one.' },
+    { name: 'Golden Hour', price: 26, spirit: 'aperitivo', pour: 1.75, tech: 'Built', zone: 0.68, garnish: '🌸', garnishName: 'edible flower',
+      line: 'A light hand — one and three-quarter ounces. And the flower must float, not sink.' },
+    { name: 'Midnight Garden', price: 32, spirit: 'gin', pour: 2.25, tech: 'Shaken', zone: 0.44, garnish: '🌿', garnishName: 'herb sprig',
+      line: 'Shaken hard, served quiet. The garden goes on last, and it goes on gently.' },
+    { name: 'Velvet Negroni', price: 29, spirit: 'campari', pour: 2.0, tech: 'Stirred', zone: 0.58, garnish: '🍒', garnishName: 'brandied cherry',
+      line: 'Equal parts, zero shortcuts. The cherry is placed — never tossed.' }
+  ];
+  var FACES = ['🎩', '🧐', '💎', '👑', '🦚', '🎭'];
+
+  /* ============================== stats ============================== */
+  var STATS_KEY = 'sensicode99_game_stats';
+  var GAME_ID = 'velvet';
+  function loadStats() {
+    try { return JSON.parse(localStorage.getItem(STATS_KEY) || '{}') || {}; }
+    catch (e) { return {}; }
+  }
+  function saveStats(patch) {
+    try {
+      var all = loadStats();
+      var s = all[GAME_ID] || { plays: 0, best: 0, bestLabel: '', seconds: 0, lastPlayed: '' };
+      patch(s);
+      all[GAME_ID] = s;
+      localStorage.setItem(STATS_KEY, JSON.stringify(all));
+    } catch (e) { /* private mode */ }
+  }
+
+  /* ============================== canvas ============================== */
+  var W = 960, H = 540;
+  var canvas = document.getElementById('game');
+  var ctx = canvas.getContext('2d');
+
+  /* ============================== state ============================== */
+  var state = 'menu'; // menu | playing | over
+  var earnings = 0, served = 0, rep = 3, precisionSum = 0, bestPrecision = 0;
+  var guest = null; // {face, drink}
+  var step = 'pour'; // pour | chill | garnish
+  var holding = false, pourOz = 0, pourScore = 0;
+  var needle = 0, needleDir = 1, chillScore = 0;
+  var garnishY = 0, garnishScore = 0, garnishPlaced = false;
+  var betweenT = 0; // pause between guests
+  var floaters = [];
+  var playSeconds = 0, statTick = 0;
+  var endStats = null;
+  var elapsed = 0;
+
+  var GLASS = { x: W / 2, top: 300, bot: 452 };
+  var RIM_Y = 316;
+
+  function addFloater(x, y, text, color) {
+    floaters.push({ x: x, y: y, text: text, color: color || '#ffd94d', t: 0, life: 1.5 });
+  }
+  function newGuest() {
+    var drink = DRINKS[Math.floor(Math.random() * DRINKS.length)];
+    guest = { face: FACES[Math.floor(Math.random() * FACES.length)], drink: drink };
+    step = 'pour';
+    holding = false; pourOz = 0; pourScore = 0;
+    needle = 0; needleDir = 1; chillScore = 0;
+    garnishY = 150; garnishScore = 0; garnishPlaced = false;
+  }
+  function startService() {
+    state = 'playing';
+    earnings = 0; served = 0; rep = 3; precisionSum = 0; bestPrecision = 0;
+    floaters = []; endStats = null; betweenT = 0; elapsed = 0;
+    playSeconds = 0; statTick = 0;
+    newGuest();
+    saveStats(function (s) { s.plays += 1; s.lastPlayed = new Date().toISOString(); });
+  }
+  function endService() {
+    state = 'over';
+    endStats = { earnings: earnings, served: served,
+                 avg: served ? Math.round(precisionSum / served) : 0, best: bestPrecision };
+    saveStats(function (s) {
+      if (earnings > s.best) { s.best = earnings; s.bestLabel = '$' + earnings + ' earned'; }
+    });
+  }
+  function sentBack(why) {
+    rep -= 1;
+    addFloater(GLASS.x, 240, '💎 Sent back — ' + why, '#e05656');
+    if (rep <= 0) { endService(); return; }
+    betweenT = 1.4;
+    guest = null;
+  }
+  function serve() {
+    var total = Math.round(pourScore + chillScore + garnishScore);
+    precisionSum += total;
+    bestPrecision = Math.max(bestPrecision, total);
+    var d = guest.drink;
+    if (total >= 90) {
+      earnings += d.price + 18; served += 1;
+      addFloater(GLASS.x, 240, '✨ EXQUISITE — ' + total + '/100 · +$' + (d.price + 18), '#ffd94d');
+    } else if (total >= 72) {
+      earnings += d.price + 9; served += 1;
+      addFloater(GLASS.x, 240, '💎 Lovely — ' + total + '/100 · +$' + (d.price + 9), '#7ed492');
+    } else if (total >= 50) {
+      earnings += d.price + 3; served += 1;
+      addFloater(GLASS.x, 240, 'Acceptable — ' + total + '/100 · +$' + (d.price + 3), '#9fb0c7');
+    } else {
+      sentBack('a ' + total + '/100 will not do');
+      return;
+    }
+    betweenT = 1.4;
+    guest = null;
+  }
+  /* ---- step actions (also the input handlers) ---- */
+  function beginPour() { if (state === 'playing' && guest && step === 'pour') holding = true; }
+  function endPour() {
+    if (!holding || !guest) return;
+    holding = false;
+    var target = guest.drink.pour;
+    if (pourOz > target + 0.85) { sentBack('flooded. Heavy hands sink ships.'); return; }
+    pourScore = Math.max(0, 40 - Math.abs(pourOz - target) * 55);
+    step = 'chill';
+  }
+  function lockChill() {
+    if (!guest || step !== 'chill') return;
+    var dist = Math.abs(needle - guest.drink.zone);
+    chillScore = Math.max(0, 30 - dist * 90);
+    step = 'garnish';
+  }
+  function placeGarnish() {
+    if (!guest || step !== 'garnish' || garnishPlaced) return;
+    garnishPlaced = true;
+    var dist = Math.abs(garnishY - RIM_Y);
+    garnishScore = Math.max(0, 30 - dist * 0.55);
+    serve();
+  }
+  function update(dt) {
+    elapsed += dt;
+    floaters = floaters.filter(function (f) { f.t += dt; return f.t < f.life; });
+    if (betweenT > 0) {
+      betweenT -= dt;
+      if (betweenT <= 0 && state === 'playing') newGuest();
+      return;
+    }
+    if (!guest) return;
+    if (step === 'pour' && holding) {
+      pourOz = Math.min(3, pourOz + dt * 2);
+      if (pourOz >= 3) endPour();
+    }
+    if (step === 'chill') {
+      needle += needleDir * dt * 1.35;
+      if (needle > 1) { needle = 1; needleDir = -1; }
+      if (needle < 0) { needle = 0; needleDir = 1; }
+    }
+    if (step === 'garnish' && !garnishPlaced) {
+      garnishY += dt * 62;
+      if (garnishY > GLASS.bot + 26) {
+        garnishPlaced = true;
+        garnishScore = 0;
+        addFloater(GLASS.x, 250, 'The garnish hits the floor…', '#e05656');
+        serve();
+      }
+    }
+    playSeconds += dt; statTick += dt;
+    if (statTick >= 5) {
+      var add = Math.floor(playSeconds); playSeconds -= add; statTick = 0;
+      if (add > 0) saveStats(function (s) { s.seconds += add; });
+    }
+  }
+
+  /* ============================== draw ============================== */
+  function rr(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+  function drawRoom() {
+    var g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#0c1a12'); g.addColorStop(0.6, '#0a140e'); g.addColorStop(1, '#060a07');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    // marble bar
+    var mg = ctx.createLinearGradient(0, 452, 0, H);
+    mg.addColorStop(0, '#2c2f33'); mg.addColorStop(1, '#17191c');
+    ctx.fillStyle = mg; ctx.fillRect(0, 452, W, H - 452);
+    ctx.fillStyle = 'rgba(217,164,65,.5)'; ctx.fillRect(0, 452, W, 2);
+    // gold rail deco
+    ctx.fillStyle = 'rgba(217,164,65,.16)';
+    for (var i = 0; i < 12; i++) ctx.fillRect(60 + i * 74, 96, 2, 44);
+    ctx.fillRect(60, 96, W - 120, 2);
+  }
+  function drawGuest() {
+    if (!guest) return;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = '54px system-ui, sans-serif';
+    ctx.fillText(guest.face, 168, 208);
+    // speech card
+    ctx.fillStyle = 'rgba(16,22,35,.94)'; ctx.strokeStyle = '#d9a441'; ctx.lineWidth = 1.5;
+    rr(238, 128, 660, 108, 14); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#d9a441'; ctx.font = '800 19px system-ui, sans-serif';
+    ctx.fillText('“' + guest.drink.name + '” — $' + guest.drink.price, 568, 156);
+    ctx.fillStyle = '#e8edf5'; ctx.font = 'italic 400 14.5px system-ui, sans-serif';
+    ctx.fillText(guest.drink.line, 568, 184);
+    ctx.fillStyle = '#9fb0c7'; ctx.font = '600 12.5px system-ui, sans-serif';
+    var stepLabel = step === 'pour' ? 'STEP 1 · THE POUR — hold, release at ' + guest.drink.pour + ' oz'
+      : step === 'chill' ? 'STEP 2 · ' + guest.drink.tech.toUpperCase() + ' — stop the needle in the gold'
+      : 'STEP 3 · THE GARNISH — set the ' + guest.drink.garnishName + ' on the rim, gently';
+    ctx.fillText(stepLabel, 568, 212);
+  }
+  function drawGlass() {
+    var gx = GLASS.x;
+    // coupe glass
+    ctx.strokeStyle = 'rgba(230,238,245,.8)'; ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(gx - 56, GLASS.top);
+    ctx.quadraticCurveTo(gx - 50, GLASS.top + 62, gx - 8, GLASS.top + 74);
+    ctx.lineTo(gx + 8, GLASS.top + 74);
+    ctx.quadraticCurveTo(gx + 50, GLASS.top + 62, gx + 56, GLASS.top);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(gx, GLASS.top + 74); ctx.lineTo(gx, GLASS.bot - 8);
+    ctx.moveTo(gx - 26, GLASS.bot); ctx.lineTo(gx + 26, GLASS.bot);
+    ctx.stroke();
+    // liquid by pour amount
+    var frac = Math.min(1, pourOz / 3);
+    if (frac > 0.02) {
+      var ly = GLASS.top + 66 - frac * 52;
+      ctx.fillStyle = guest && guest.drink.spirit === 'campari' ? 'rgba(190,40,50,.75)' : 'rgba(217,164,65,.7)';
+      ctx.beginPath();
+      ctx.moveTo(gx - 50 + (GLASS.top + 66 - ly) * 0.12, ly);
+      ctx.lineTo(gx + 50 - (GLASS.top + 66 - ly) * 0.12, ly);
+      ctx.quadraticCurveTo(gx + 46, GLASS.top + 60, gx + 8, GLASS.top + 70);
+      ctx.lineTo(gx - 8, GLASS.top + 70);
+      ctx.quadraticCurveTo(gx - 46, GLASS.top + 60, gx - 50 + (GLASS.top + 66 - ly) * 0.12, ly);
+      ctx.fill();
+    }
+    // rim marker
+    ctx.strokeStyle = 'rgba(255,217,77,.35)'; ctx.lineWidth = 1;
+    ctx.setLineDash([4, 5]);
+    ctx.beginPath(); ctx.moveTo(gx - 66, RIM_Y); ctx.lineTo(gx + 66, RIM_Y); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  function drawPourGauge() {
+    if (!guest || step !== 'pour') return;
+    var gx = GLASS.x + 130, gy = 268, gh = 150;
+    ctx.fillStyle = 'rgba(255,255,255,.07)'; rr(gx, gy, 26, gh, 8); ctx.fill();
+    var target = guest.drink.pour;
+    var yFor = function (oz) { return gy + gh - (oz / 3) * gh; };
+    // target band ±0.25
+    ctx.fillStyle = 'rgba(126,212,146,.55)';
+    ctx.fillRect(gx, yFor(target + 0.25), 26, yFor(target - 0.25) - yFor(target + 0.25));
+    // red flood zone
+    ctx.fillStyle = 'rgba(224,86,86,.5)';
+    ctx.fillRect(gx, yFor(3), 26, yFor(target + 0.85) - yFor(3));
+    // fill
+    ctx.fillStyle = '#d9a441';
+    var fh = (pourOz / 3) * gh;
+    if (fh > 0) { rr(gx, gy + gh - fh, 26, fh, 8); ctx.fill(); }
+    ctx.fillStyle = '#e8edf5'; ctx.font = '700 13px system-ui, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(pourOz.toFixed(2) + ' oz', gx + 34, gy + gh - fh);
+    ctx.fillStyle = '#9fb0c7'; ctx.font = '600 11.5px system-ui, sans-serif';
+    ctx.fillText('target ' + target + ' oz', gx + 34, yFor(target));
+    ctx.textAlign = 'center';
+  }
+  function drawNeedle() {
+    if (!guest || step !== 'chill') return;
+    var bx = GLASS.x - 190, bw = 380, by = 486;
+    ctx.fillStyle = 'rgba(255,255,255,.07)'; rr(bx, by, bw, 20, 10); ctx.fill();
+    var zx = bx + guest.drink.zone * bw;
+    ctx.fillStyle = 'rgba(255,217,77,.8)';
+    ctx.fillRect(zx - bw * 0.07, by + 3, bw * 0.14, 14);
+    var nx = bx + needle * bw;
+    ctx.fillStyle = '#fff'; ctx.fillRect(nx - 2.5, by - 3, 5, 26);
+    ctx.fillStyle = '#9fb0c7'; ctx.font = '600 11.5px system-ui, sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText(guest.drink.tech === 'Shaken' ? 'SHAKE — stop it in the gold' : guest.drink.tech === 'Built' ? 'BUILD — stop it in the gold' : 'STIR — stop the needle in the gold', GLASS.x, by - 12);
+  }
+  function drawGarnish() {
+    if (!guest || step !== 'garnish') return;
+    ctx.font = '30px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(guest.drink.garnish, GLASS.x, garnishY);
+  }
+  function drawHUD() {
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.font = '800 19px system-ui, sans-serif'; ctx.fillStyle = '#7ed492';
+    ctx.fillText('💵 $' + earnings, 16, 22);
+    ctx.fillStyle = '#e8edf5'; ctx.font = '700 14.5px system-ui, sans-serif';
+    ctx.fillText('🍸 Served: ' + served, 16, 45);
+    ctx.textAlign = 'right';
+    var s = '';
+    for (var i = 0; i < 3; i++) s += i < rep ? '💎' : '▫️';
+    ctx.font = '16px system-ui, sans-serif'; ctx.fillText(s, W - 16, 24);
+    ctx.textAlign = 'center';
+  }
+  function drawFloaters() {
+    ctx.textAlign = 'center'; ctx.font = '800 17px system-ui, sans-serif';
+    floaters.forEach(function (f) {
+      ctx.globalAlpha = Math.max(0, 1 - f.t / f.life);
+      ctx.fillStyle = f.color;
+      ctx.fillText(f.text, f.x, f.y - f.t * 26);
+    });
+    ctx.globalAlpha = 1;
+  }
+  function drawButton(x, y, w, h, label, fill) {
+    ctx.fillStyle = fill; rr(x, y, w, h, 12); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.font = '800 19px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(label, x + w / 2, y + h / 2 + 1);
+    return { x: x, y: y, w: w, h: h };
+  }
+  var menuBtn = null, againBtn = null;
+  function drawMenu() {
+    drawRoom();
+    ctx.fillStyle = 'rgba(7,10,18,.76)'; ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center';
+    ctx.font = '900 54px system-ui, sans-serif';
+    ctx.shadowColor = 'rgba(217,164,65,.8)'; ctx.shadowBlur = 20;
+    ctx.fillStyle = '#d9a441'; ctx.fillText('VELVET', W / 2, 138);
+    ctx.shadowBlur = 0;
+    ctx.font = '600 16.5px system-ui, sans-serif'; ctx.fillStyle = '#e8edf5';
+    ctx.fillText('Fine dining. Delicate ingredients. Zero room for heavy hands.', W / 2, 186);
+    ctx.font = '400 15px system-ui, sans-serif'; ctx.fillStyle = '#9fb0c7';
+    ctx.fillText('Every cocktail is three judged steps: the pour (hold, release on the measure),', W / 2, 222);
+    ctx.fillText('the technique (stop the needle in the gold), the garnish (set it on the rim, gently).', W / 2, 246);
+    ctx.fillText('Score 90+ for EXQUISITE. Flood a pour or score under 50 and it comes back.', W / 2, 270);
+    ctx.fillText('Three send-backs and the critics close you down.', W / 2, 294);
+    menuBtn = drawButton(W / 2 - 120, 328, 240, 54, 'OPEN THE BAR', '#7c5cff');
+    var all = loadStats(), s = all[GAME_ID];
+    if (s && s.best > 0) {
+      ctx.fillStyle = '#ffd94d'; ctx.font = '700 14.5px system-ui, sans-serif';
+      ctx.fillText('🏆 Best service: $' + s.best + ' earned', W / 2, 416);
+    }
+  }
+  function drawOver() {
+    drawRoom();
+    ctx.fillStyle = 'rgba(7,10,18,.82)'; ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center';
+    ctx.font = '900 42px system-ui, sans-serif'; ctx.fillStyle = '#d9a441';
+    ctx.shadowColor = 'rgba(217,164,65,.8)'; ctx.shadowBlur = 16;
+    ctx.fillText('SERVICE OVER', W / 2, 148);
+    ctx.shadowBlur = 0;
+    if (endStats) {
+      ctx.font = '700 21px system-ui, sans-serif'; ctx.fillStyle = '#e8edf5';
+      ctx.fillText('💵 Earned: $' + endStats.earnings, W / 2, 206);
+      ctx.font = '600 16.5px system-ui, sans-serif'; ctx.fillStyle = '#9fb0c7';
+      ctx.fillText('🍸 Cocktails served: ' + endStats.served, W / 2, 240);
+      ctx.fillText('🎯 Average precision: ' + endStats.avg + '/100', W / 2, 268);
+      ctx.fillText('✨ Best cocktail: ' + endStats.best + '/100', W / 2, 296);
+    }
+    againBtn = drawButton(W / 2 - 120, 330, 240, 54, 'NEXT SERVICE', '#7c5cff');
+  }
+  function draw() {
+    ctx.clearRect(0, 0, W, H);
+    if (state === 'menu') { drawMenu(); return; }
+    if (state === 'over') { drawOver(); return; }
+    drawRoom();
+    drawGuest();
+    drawGlass();
+    drawPourGauge();
+    drawNeedle();
+    drawGarnish();
+    drawHUD();
+    drawFloaters();
+  }
+
+  /* ============================== loop ============================== */
+  var lastTs = 0;
+  function frame(ts) {
+    var dt = Math.min(0.05, (ts - lastTs) / 1000 || 0);
+    lastTs = ts;
+    if (state === 'playing') update(dt);
+    draw();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  /* ============================== input ============================== */
+  function toGame(ev) {
+    var rect = canvas.getBoundingClientRect();
+    var cx = (ev.touches && ev.touches[0]) ? ev.touches[0].clientX : ev.clientX;
+    var cy = (ev.touches && ev.touches[0]) ? ev.touches[0].clientY : ev.clientY;
+    return { x: (cx - rect.left) * (W / rect.width), y: (cy - rect.top) * (H / rect.height) };
+  }
+  function inRect(x, y, r) { return r && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h; }
+  canvas.addEventListener('pointerdown', function (ev) {
+    var p = toGame(ev);
+    if (state === 'menu') { if (inRect(p.x, p.y, menuBtn)) startService(); return; }
+    if (state === 'over') { if (inRect(p.x, p.y, againBtn)) startService(); return; }
+    if (!guest) return;
+    if (step === 'pour') beginPour();
+    else if (step === 'chill') lockChill();
+    else if (step === 'garnish') placeGarnish();
+  });
+  canvas.addEventListener('pointerup', function () { if (step === 'pour') endPour(); });
+  window.addEventListener('keydown', function (ev) {
+    if (ev.code !== 'Space') return;
+    ev.preventDefault();
+    if (state !== 'playing') { startService(); return; }
+    if (!guest) return;
+    if (step === 'pour') beginPour();
+    else if (step === 'chill') lockChill();
+    else if (step === 'garnish') placeGarnish();
+  });
+  window.addEventListener('keyup', function (ev) {
+    if (ev.code === 'Space' && step === 'pour') endPour();
+  });
+
+  /* ============================== test hooks ============================== */
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = {
+      DRINKS: DRINKS,
+      startService: startService, update: update,
+      beginPour: beginPour, endPour: endPour, lockChill: lockChill, placeGarnish: placeGarnish,
+      debug: {
+        setNeedle: function (v) { needle = v; },
+        setGarnishY: function (v) { garnishY = v; },
+        setPourOz: function (v) { pourOz = v; }
+      },
+      state: function () {
+        return { state: state, earnings: earnings, served: served, rep: rep, guest: guest,
+                 step: step, pourOz: pourOz, pourScore: pourScore, chillScore: chillScore,
+                 garnishScore: garnishScore, bestPrecision: bestPrecision, RIM_Y: RIM_Y };
+      }
+    };
+  }
+})();
+</script>
+</body>
+</html>
