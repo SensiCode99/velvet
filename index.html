@@ -276,6 +276,435 @@
     } catch (e) { /* silent */ }
   }
 
+  /* ==== AUDIO =============================================================
+     Velvet music + SFX: the Flair!/Last Call engine (rollout #3), given a
+     fine-dining skin of its own — 100% synthesized WebAudio, no audio
+     files. Where Flair! is a reggae bar groove and Last Call a cocktail
+     lounge, Velvet is a hushed dining room: 58 BPM, lush extended chords
+     (Fmaj7–Em7–Dm9–Cmaj7) swelling slowly under a rare, delicate high
+     pluck, and NO percussion at all — the air is the point. The effects
+     are table-side sounds at a whisper: pours, crystal, a spoon's swirl.
+     Same rules as the other games: the context is only created on a user
+     gesture, and every entry point is wrapped — if audio is blocked,
+     missing, or broken, the game plays exactly as it did without it. */
+  var AU = (function () {
+    var MUTE_KEY = 'velvet_muted';
+    var ctx = null;        // AudioContext (lazy — first user gesture only)
+    var master = null;     // master gain -> compressor -> destination
+    var musicBus = null;   // music gain (faded in/out with service)
+    var sfxBus = null;     // effects gain
+    var padFilter = null;  // shared lowpass for the chord pad
+    var bassFilter = null; // shared lowpass for the bass line
+    var noiseBuf = null;   // shared 1s white-noise buffer
+    var started = false;   // context successfully created at least once
+    var musicPlaying = false;
+    var schedTimer = null;
+    var step = 0;          // 8th-note position in the 32-step (4-bar) loop
+    var nextStepTime = 0;
+    var muted = false;
+    try { muted = localStorage.getItem(MUTE_KEY) === '1'; } catch (e) { /* private mode */ }
+
+    var BPM = 58;
+    var STEP_DUR = 60 / BPM / 2;   // one 8th note ≈ 0.517s
+    var MUSIC_LEVEL = 0.8;         // music bus level while service runs
+    // One chord per bar: Fmaj7 — Em7 — Dm9 — Cmaj7. A slow descending
+    // walk of extended chords that lands, four bars later, on home.
+    // pad = chord voicing (MIDI); root/fifth = bass line notes (MIDI).
+    var BARS = [
+      { pad: [53, 57, 60, 64], root: 41, fifth: 48 },      // Fmaj7 — F2 / C3
+      { pad: [52, 55, 59, 62], root: 40, fifth: 47 },      // Em7 — E2 / B2
+      { pad: [50, 53, 57, 60, 64], root: 38, fifth: 45 },  // Dm9 — D2 / A2
+      { pad: [48, 52, 55, 59], root: 36, fifth: 43 }       // Cmaj7 — C2 / G2
+    ];
+    // The pluck — a delicate high note, piano-soft, that appears a handful
+    // of times per loop (and not even every loop: each is gated at 72%).
+    // step = position in the 32-step loop; note = MIDI.
+    var PLUCKS = [
+      { step: 5, note: 79 },   // G5 — the 9th of Fmaj7
+      { step: 11, note: 83 },  // B5 — the fifth of Em7, high
+      { step: 21, note: 88 },  // E6 — the 9th of Dm9, the sparkle
+      { step: 26, note: 79 },  // G5 — the fifth of Cmaj7
+      { step: 30, note: 83 }   // B5 — the major 7th, last word before home
+    ];
+    function mf(m) { return 440 * Math.pow(2, (m - 69) / 12); }
+
+    function ensureCtx() {
+      if (ctx) {
+        if (ctx.state === 'suspended') { try { ctx.resume(); } catch (e) {} }
+        return true;
+      }
+      try {
+        var AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return false;
+        ctx = new AC();
+        var comp = ctx.createDynamicsCompressor();
+        comp.threshold.value = -16; comp.knee.value = 18; comp.ratio.value = 5;
+        comp.attack.value = 0.004; comp.release.value = 0.24;
+        comp.connect(ctx.destination);
+        master = ctx.createGain();
+        master.gain.value = muted ? 0 : 0.9;
+        master.connect(comp);
+        musicBus = ctx.createGain(); musicBus.gain.value = 0.0001; musicBus.connect(master);
+        sfxBus = ctx.createGain(); sfxBus.gain.value = 0.9; sfxBus.connect(master);
+        padFilter = ctx.createBiquadFilter(); padFilter.type = 'lowpass';
+        padFilter.frequency.value = 720; padFilter.Q.value = 0.4; padFilter.connect(musicBus);
+        bassFilter = ctx.createBiquadFilter(); bassFilter.type = 'lowpass';
+        bassFilter.frequency.value = 300; bassFilter.Q.value = 0.4; bassFilter.connect(musicBus);
+        noiseBuf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+        var d = noiseBuf.getChannelData(0);
+        for (var i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+        started = true;
+        return true;
+      } catch (e) { ctx = null; return false; }
+    }
+
+    /* ------------------------- music voices ------------------------- */
+    // the Velvet pad: the same triangle+sine pairing as the other games,
+    // but breathing far more slowly — a 1.5s swell in, and a release that
+    // bleeds over a second into the next chord. Nothing here has an edge.
+    function padNote(midi, t, dur) {
+      var g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.030, t + 1.5);
+      g.gain.setValueAtTime(0.030, t + Math.max(1.5, dur - 1.1));
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur + 1.1);
+      var o1 = ctx.createOscillator(); o1.type = 'triangle'; o1.frequency.value = mf(midi);
+      var o2 = ctx.createOscillator(); o2.type = 'sine'; o2.frequency.value = mf(midi); o2.detune.value = 5;
+      var g2 = ctx.createGain(); g2.gain.value = 0.5;
+      o1.connect(g); o2.connect(g2); g2.connect(g);
+      g.connect(padFilter);
+      o1.start(t); o2.start(t);
+      o1.stop(t + dur + 1.2); o2.stop(t + dur + 1.2);
+    }
+    function bassNote(midi, t, dur, peak) {
+      var g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(peak, t + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      var o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = mf(midi);
+      var o2 = ctx.createOscillator(); o2.type = 'triangle'; o2.frequency.value = mf(midi);
+      var g2 = ctx.createGain(); g2.gain.value = 0.35;
+      o.connect(g); o2.connect(g2); g2.connect(g);
+      g.connect(bassFilter);
+      o.start(t); o2.start(t);
+      o.stop(t + dur + 0.05); o2.stop(t + dur + 0.05);
+    }
+    // the pluck — a single delicate high note with a piano's long tail:
+    // triangle fundamental, a whisper of sine an octave up for the hammer,
+    // and over two seconds of release into the room's quiet
+    function pluck(midi, t) {
+      var g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.055, t + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 2.1);
+      var o1 = ctx.createOscillator(); o1.type = 'triangle'; o1.frequency.value = mf(midi);
+      var o2 = ctx.createOscillator(); o2.type = 'sine'; o2.frequency.value = mf(midi) * 2;
+      var g2 = ctx.createGain(); g2.gain.value = 0.25;
+      o1.connect(g); o2.connect(g2); g2.connect(g);
+      g.connect(musicBus);
+      o1.start(t); o2.start(t);
+      o1.stop(t + 2.2); o2.stop(t + 2.2);
+    }
+
+    /* ------------------------- music scheduler ------------------------- */
+    function scheduleStep(s, t) {
+      var bar = BARS[Math.floor(s / 8) % 4];
+      var inBar = s % 8;
+      if (inBar === 0) {
+        for (var i = 0; i < bar.pad.length; i++) padNote(bar.pad[i], t, STEP_DUR * 8);
+      }
+      // bass at a whisper and barely there: the root, held; one fifth,
+      // late in the bar, softer still. The rest is air.
+      if (inBar === 0) bassNote(bar.root, t, STEP_DUR * 4, 0.10);
+      if (inBar === 6) bassNote(bar.fifth, t, STEP_DUR * 1.6, 0.05);
+      for (var j = 0; j < PLUCKS.length; j++) {
+        if (PLUCKS[j].step === s && Math.random() < 0.72) pluck(PLUCKS[j].note, t);
+      }
+    }
+    function tick() {
+      if (!ctx) return;
+      if (!musicPlaying || ctx.state !== 'running') {
+        // stay parked just ahead of the clock so resume never bursts
+        nextStepTime = Math.max(nextStepTime, ctx.currentTime + 0.06);
+        return;
+      }
+      if (nextStepTime < ctx.currentTime - 0.1) nextStepTime = ctx.currentTime + 0.05;
+      while (nextStepTime < ctx.currentTime + 0.18) {
+        try { scheduleStep(step, nextStepTime); } catch (e) { /* skip a step, keep breathing */ }
+        nextStepTime += STEP_DUR;
+        step = (step + 1) % 32;
+      }
+    }
+    function startMusic() {
+      if (!ensureCtx()) return;
+      musicPlaying = true;
+      try {
+        musicBus.gain.cancelScheduledValues(ctx.currentTime);
+        musicBus.gain.setTargetAtTime(MUSIC_LEVEL, ctx.currentTime, 0.5);
+      } catch (e) {}
+      if (!schedTimer) {
+        step = 0;
+        nextStepTime = ctx.currentTime + 0.08;
+        schedTimer = setInterval(tick, 90);
+      }
+    }
+    function stopMusic() {
+      musicPlaying = false;
+      if (ctx && musicBus) {
+        try { musicBus.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.22); } catch (e) {}
+      }
+    }
+
+    /* ------------------------- sfx voices ------------------------- */
+    function blip(midi, t, peak, dur, detune) {
+      var o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = mf(midi);
+      if (detune) o.detune.value = detune;
+      var g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(peak, t + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g); g.connect(sfxBus);
+      o.start(t); o.stop(t + dur + 0.05);
+    }
+    function noiseHit(t, freq, q, peak, dur, type) {
+      var src = ctx.createBufferSource(); src.buffer = noiseBuf; src.loop = true;
+      src.playbackRate.value = 0.9 + Math.random() * 0.2;
+      var f = ctx.createBiquadFilter(); f.type = type || 'bandpass'; f.frequency.value = freq; f.Q.value = q;
+      var g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(peak, t + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      src.connect(f); f.connect(g); g.connect(sfxBus);
+      src.start(t, Math.random() * 0.5); src.stop(t + dur + 0.05);
+    }
+    // the crystal ping — a high sine with a detuned twin and a long,
+    // shimmering tail. Velvet's sound of "exactly right".
+    function crystal(t, peak) {
+      blip(91, t, peak, 0.9, 0);        // G6
+      blip(91, t, peak * 0.4, 0.9, 7);  // the twin, shimmering
+      blip(96, t + 0.03, peak * 0.27, 0.7, 0);  // a faint C7 halo
+    }
+    function sPourStart() {
+      if (!ensureCtx()) return;
+      var t = ctx.currentTime;
+      // a smooth liquid glug — one sine sinking slowly, over a low swish
+      // of liquid. Unhurried, like everything else in this room.
+      var o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(300, t);
+      o.frequency.exponentialRampToValueAtTime(150, t + 0.42);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.16, t + 0.05);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.5);
+      o.connect(g); g.connect(sfxBus);
+      o.start(t); o.stop(t + 0.55);
+      noiseHit(t, 480, 0.5, 0.05, 0.4, 'lowpass');
+    }
+    function sPourEnd(perfect) {
+      if (!ensureCtx()) return;
+      var t = ctx.currentTime;
+      if (perfect) { crystal(t, 0.075); return; }
+      // bottle set back down — one soft low tick, no judgement in it
+      var o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(170, t);
+      o.frequency.exponentialRampToValueAtTime(95, t + 0.06);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.07, t + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
+      o.connect(g); g.connect(sfxBus);
+      o.start(t); o.stop(t + 0.11);
+    }
+    function sTechnique(tech, inGold) {
+      if (!ensureCtx()) return;
+      var t = ctx.currentTime;
+      if (tech === 'Shaken') {
+        // the shaker, kept civilised: three short pulses, high and dry
+        noiseHit(t, 5200, 0.8, 0.10, 0.07, 'bandpass');
+        noiseHit(t + 0.09, 5200, 0.8, 0.085, 0.07, 'bandpass');
+        noiseHit(t + 0.18, 4800, 0.8, 0.07, 0.09, 'bandpass');
+      } else if (tech === 'Stirred') {
+        // the swirl — bandpassed noise circling up and back down, the
+        // spoon making its rounds of the mixing glass
+        var src = ctx.createBufferSource(); src.buffer = noiseBuf; src.loop = true;
+        var f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.Q.value = 2.0;
+        f.frequency.setValueAtTime(700, t);
+        f.frequency.exponentialRampToValueAtTime(1700, t + 0.2);
+        f.frequency.exponentialRampToValueAtTime(800, t + 0.42);
+        var g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.exponentialRampToValueAtTime(0.075, t + 0.06);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.45);
+        src.connect(f); f.connect(g); g.connect(sfxBus);
+        src.start(t, Math.random() * 0.5); src.stop(t + 0.5);
+      } else {  // Built — poured over ice, in the glass, nothing wasted
+        noiseHit(t, 900, 0.6, 0.09, 0.22, 'lowpass');  // the gentle settle
+        blip(93, t + 0.05, 0.028, 0.12, 0);            // one ice tick
+      }
+      if (inGold) crystal(t + 0.02, 0.05);  // the needle stopped in the gold
+    }
+    function sGarnish(perfect) {
+      if (!ensureCtx()) return;
+      var t = ctx.currentTime;
+      // a tiny bright tick — the garnish meeting the rim
+      blip(96, t, 0.05, 0.1, 0);
+      if (perfect) blip(96, t + 0.055, 0.035, 0.12, 4);  // set down gently, twice-soft
+    }
+    function sGarnishDrop() {
+      if (!ensureCtx()) return;
+      var t = ctx.currentTime;
+      // the garnish hits the floor — hushed, as even mistakes are here
+      noiseHit(t, 700, 0.5, 0.06, 0.12, 'lowpass');
+      var o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(140, t);
+      o.frequency.exponentialRampToValueAtTime(70, t + 0.07);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.08, t + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.1);
+      o.connect(g); g.connect(sfxBus);
+      o.start(t); o.stop(t + 0.12);
+    }
+    function harpNote(midi, t) {
+      var g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.075, t + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 1.3);
+      var o1 = ctx.createOscillator(); o1.type = 'sine'; o1.frequency.value = mf(midi);
+      var o2 = ctx.createOscillator(); o2.type = 'triangle'; o2.frequency.value = mf(midi);
+      var g2 = ctx.createGain(); g2.gain.value = 0.3;
+      o1.connect(g); o2.connect(g2); g2.connect(g);
+      g.connect(sfxBus);
+      o1.start(t); o2.start(t);
+      o1.stop(t + 1.4); o2.stop(t + 1.4);
+    }
+    function sServe(total) {
+      if (!ensureCtx()) return;
+      var t = ctx.currentTime;
+      if (total >= 90) {
+        // EXQUISITE — a gentle harp arpeggio up the Cmaj7 chord, the
+        // room's highest compliment, still spoken softly
+        var notes = [72, 76, 79, 83, 88];  // C5 E5 G5 B5 E6
+        for (var i = 0; i < notes.length; i++) harpNote(notes[i], t + i * 0.07);
+      } else if (total >= 72) {
+        // Lovely — two soft crystal notes, a nod from the pass
+        blip(88, t, 0.06, 0.7, 0);
+        blip(93, t + 0.09, 0.05, 0.8, 0);
+      } else {
+        // Acceptable — one warm, neutral tick; the service moves on
+        blip(69, t, 0.045, 0.25, 0);
+      }
+    }
+    function sSendBack() {
+      if (!ensureCtx()) return;
+      var t = ctx.currentTime;
+      // a low disappointed tone — a slow glide down through a soft
+      // lowpass. The critic's quiet "no": felt, not heard across the room.
+      var f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 620; f.Q.value = 0.4;
+      var g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.12, t + 0.05);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.68);
+      f.connect(g); g.connect(sfxBus);
+      var o = ctx.createOscillator(); o.type = 'sine';
+      o.frequency.setValueAtTime(220, t);
+      o.frequency.exponentialRampToValueAtTime(146.83, t + 0.5);
+      var o2 = ctx.createOscillator(); o2.type = 'triangle';
+      o2.frequency.setValueAtTime(220, t);
+      o2.frequency.exponentialRampToValueAtTime(146.83, t + 0.5);
+      var g2 = ctx.createGain(); g2.gain.value = 0.35;
+      o.connect(f); o2.connect(g2); g2.connect(f);
+      o.start(t); o2.start(t);
+      o.stop(t + 0.72); o2.stop(t + 0.72);
+    }
+    function closerNote(midi, t) {
+      var o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'triangle'; o.frequency.value = mf(midi);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.13, t + 0.05);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 1.1);
+      o.connect(g); g.connect(sfxBus);
+      o.start(t); o.stop(t + 1.2);
+    }
+    function sGameOver() {
+      stopMusic();
+      if (!ensureCtx()) return;
+      var t = ctx.currentTime + 0.05;
+      // two-note closer — E4 down to C4, landing in the Cmaj7 home chord,
+      // spaced wide and rung soft: the room exhales, service is done
+      closerNote(64, t);
+      closerNote(60, t + 0.55);
+    }
+    function sClick() {
+      if (!ensureCtx()) return;
+      blip(79, ctx.currentTime, 0.045, 0.04, 0);  // G5 tick, a touch softer here
+    }
+
+    /* ------------------------- mute: button + M key ------------------------- */
+    var muteBtn = null;
+    function paintBtn() { if (muteBtn) muteBtn.textContent = muted ? '🔇' : '🔊'; }
+    function setMuted(m) {
+      muted = !!m;
+      try { localStorage.setItem(MUTE_KEY, muted ? '1' : '0'); } catch (e) {}
+      if (ctx && master) {
+        try { master.gain.setTargetAtTime(muted ? 0 : 0.9, ctx.currentTime, 0.03); } catch (e) {}
+      }
+      paintBtn();
+    }
+    function toggleMute() {
+      setMuted(!muted);
+      if (!muted) sClick();  // a little tick to confirm the sound is back
+    }
+    try {
+      var wrap = document.getElementById('wrap');
+      if (wrap) {
+        if (!wrap.style.position) wrap.style.position = 'relative';
+        muteBtn = document.createElement('button');
+        muteBtn.type = 'button';
+        muteBtn.title = 'Toggle sound (M)';
+        muteBtn.setAttribute('aria-label', 'Toggle sound');
+        muteBtn.setAttribute('style', 'position:absolute;right:10px;bottom:10px;z-index:60;width:42px;height:42px;border-radius:50%;border:1px solid #26334d;background:rgba(13,20,32,.86);font-size:19px;line-height:1;cursor:pointer;color:#fff;padding:0;');
+        muteBtn.addEventListener('click', function (ev) {
+          if (ev && ev.stopPropagation) ev.stopPropagation();
+          toggleMute();
+        });
+        wrap.appendChild(muteBtn);
+        paintBtn();
+      }
+    } catch (e) { /* no button, no problem */ }
+    try {
+      window.addEventListener('keydown', function (ev) {
+        if (!ev || ev.code !== 'KeyM') return;
+        var tg = ev.target;
+        if (tg && (tg.tagName === 'INPUT' || tg.tagName === 'TEXTAREA')) return;
+        toggleMute();
+      });
+    } catch (e) { /* M key is a bonus, not a dependency */ }
+    // keep the room hushed while the tab is away: suspend everything hidden
+    try {
+      document.addEventListener('visibilitychange', function () {
+        try {
+          if (!ctx) return;
+          if (document.hidden) { if (ctx.state === 'running') ctx.suspend(); }
+          else if (started && ctx.state === 'suspended') ctx.resume();
+        } catch (e) {}
+      });
+    } catch (e) { /* visibility handling is a bonus too */ }
+
+    return {
+      start: function () { try { startMusic(); } catch (e) {} },
+      gameOver: function () { try { sGameOver(); } catch (e) {} },
+      pourStart: function () { try { sPourStart(); } catch (e) {} },
+      pourEnd: function (perfect) { try { sPourEnd(perfect); } catch (e) {} },
+      technique: function (tech, inGold) { try { sTechnique(tech, inGold); } catch (e) {} },
+      garnish: function (perfect) { try { sGarnish(perfect); } catch (e) {} },
+      garnishDrop: function () { try { sGarnishDrop(); } catch (e) {} },
+      serve: function (total) { try { sServe(total); } catch (e) {} },
+      sendBack: function () { try { sSendBack(); } catch (e) {} },
+      click: function () { try { sClick(); } catch (e) {} }
+    };
+  })();
+
   /* ============================== canvas ============================== */
   var W = 960, H = 540;
   var canvas = document.getElementById('game');
@@ -317,6 +746,7 @@
     newGuest();
     saveStats(function (s) { s.plays += 1; s.lastPlayed = new Date().toISOString(); });
     trkPlay();
+    AU.start();
   }
   function endService() {
     state = 'over';
@@ -326,8 +756,10 @@
       if (earnings > s.best) { s.best = earnings; s.bestLabel = '$' + earnings + ' earned'; }
     });
     trkGameOver(earnings, '$' + earnings + ' earned');
+    AU.gameOver();
   }
   function sentBack(why) {
+    AU.sendBack();
     rep -= 1;
     addFloater(GLASS.x, 240, '💎 Sent back — ' + why, '#e05656');
     if (rep <= 0) { endService(); return; }
@@ -338,6 +770,7 @@
     var total = Math.round(pourScore + chillScore + garnishScore);
     precisionSum += total;
     bestPrecision = Math.max(bestPrecision, total);
+    if (total >= 50) AU.serve(total);
     var d = guest.drink;
     if (total >= 90) {
       earnings += d.price + 18; served += 1;
@@ -356,19 +789,23 @@
     guest = null;
   }
   /* ---- step actions (also the input handlers) ---- */
-  function beginPour() { if (state === 'playing' && guest && step === 'pour') holding = true; }
+  function beginPour() {
+    if (state === 'playing' && guest && step === 'pour' && !holding) { holding = true; AU.pourStart(); }
+  }
   function endPour() {
     if (!holding || !guest) return;
     holding = false;
     var target = guest.drink.pour;
     if (pourOz > target + 0.85) { sentBack('flooded. Heavy hands sink ships.'); return; }
     pourScore = Math.max(0, 40 - Math.abs(pourOz - target) * 55);
+    AU.pourEnd(Math.abs(pourOz - target) <= 0.25);
     step = 'chill';
   }
   function lockChill() {
     if (!guest || step !== 'chill') return;
     var dist = Math.abs(needle - guest.drink.zone);
     chillScore = Math.max(0, 30 - dist * 90);
+    AU.technique(guest.drink.tech, dist <= 0.07);
     step = 'garnish';
   }
   function placeGarnish() {
@@ -376,6 +813,7 @@
     garnishPlaced = true;
     var dist = Math.abs(garnishY - RIM_Y);
     garnishScore = Math.max(0, 30 - dist * 0.55);
+    AU.garnish(dist <= 12);
     serve();
   }
   function update(dt) {
@@ -402,6 +840,7 @@
         garnishPlaced = true;
         garnishScore = 0;
         addFloater(GLASS.x, 250, 'The garnish hits the floor…', '#e05656');
+        AU.garnishDrop();
         serve();
       }
     }
@@ -630,8 +1069,8 @@
   function inRect(x, y, r) { return r && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h; }
   canvas.addEventListener('pointerdown', function (ev) {
     var p = toGame(ev);
-    if (state === 'menu') { if (inRect(p.x, p.y, menuBtn)) startService(); return; }
-    if (state === 'over') { if (inRect(p.x, p.y, againBtn)) startService(); return; }
+    if (state === 'menu') { if (inRect(p.x, p.y, menuBtn)) { AU.click(); startService(); } return; }
+    if (state === 'over') { if (inRect(p.x, p.y, againBtn)) { AU.click(); startService(); } return; }
     if (!guest) return;
     if (step === 'pour') beginPour();
     else if (step === 'chill') lockChill();
