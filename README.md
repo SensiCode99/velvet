@@ -1,3 +1,7 @@
+![Velvet](assets/banner.svg)
+
+**▶ [Play free](https://games.sensicode99.com/velvet/)** · 📱 Mobile ready · [All SensiCode99 games](https://games.sensicode99.com)
+
 # Velvet 💎
 
 **Fine dining. Delicate ingredients. Zero room for heavy hands.** Every cocktail is three judged steps — the pour, the technique, the garnish — and every step is scored out of 100.
