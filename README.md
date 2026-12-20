@@ -24,6 +24,7 @@
 | Technique (stop the needle in the gold) | SPACE, or click | Tap |
 | Garnish (set it on the rim) | SPACE, or click | Tap |
 | Start service | Click the button, or SPACE | Tap the button |
+| Pause / resume | P or Esc, or the ⏸ button | ⏸ button (auto-pauses if the tab loses focus) |
 | Mute | M | 🔊 button |
 
 ## About
