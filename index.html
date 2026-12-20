@@ -87,7 +87,9 @@
 <div id="wrap">
   <canvas id="game" width="960" height="540" aria-label="Velvet fine dining bartending game"></canvas>
   <p class="hint">Step 1 — HOLD to pour, release inside the target band. Step 2 — tap to stop the needle in the gold.<br>
-  Step 3 — tap to set the garnish down gently, right on the rim. Every step is scored.</p>
+  Step 3 — tap to set the garnish down gently, right on the rim. Every step is scored out of 100.<br>
+  Score 90+ for EXQUISITE — flood a pour or score under 50 and the drink is sent back. Three send-backs ends service.<br>
+  Pause anytime with the ⏸ button or P / Esc — service freezes exactly where it stands.</p>
 </div>
 
 <footer>
@@ -693,6 +695,8 @@
 
     return {
       start: function () { try { startMusic(); } catch (e) {} },
+      pause: function () { try { stopMusic(); } catch (e) {} },
+      resume: function () { try { startMusic(); } catch (e) {} },
       gameOver: function () { try { sGameOver(); } catch (e) {} },
       pourStart: function () { try { sPourStart(); } catch (e) {} },
       pourEnd: function (perfect) { try { sPourEnd(perfect); } catch (e) {} },
@@ -723,6 +727,8 @@
   var playSeconds = 0, statTick = 0;
   var endStats = null;
   var elapsed = 0;
+  var paused = false;
+  var pauseBtn = null, resumeBtn = null;
 
   var GLASS = { x: W / 2, top: 300, bot: 452 };
   var RIM_Y = 316;
@@ -742,12 +748,29 @@
     state = 'playing';
     earnings = 0; served = 0; rep = 3; precisionSum = 0; bestPrecision = 0;
     floaters = []; endStats = null; betweenT = 0; elapsed = 0;
+    paused = false;
     playSeconds = 0; statTick = 0;
     newGuest();
     saveStats(function (s) { s.plays += 1; s.lastPlayed = new Date().toISOString(); });
     trkPlay();
     AU.start();
   }
+
+  /* ============================== pause ============================== */
+  function setPaused(p) {
+    if (state !== 'playing') { paused = false; return; }
+    if (p === paused) return;
+    paused = p;
+    if (paused) AU.pause(); else AU.resume();
+  }
+  function togglePause() { setPaused(!paused); }
+  // the room waits for nobody — but it waits for the bartender:
+  // losing the window (alt-tab, phone call, notification) freezes service
+  window.addEventListener('blur', function () { setPaused(true); });
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) setPaused(true);
+  });
+
   function endService() {
     state = 'over';
     endStats = { earnings: earnings, served: served,
@@ -977,6 +1000,27 @@
     for (var i = 0; i < 3; i++) s += i < rep ? '💎' : '▫️';
     ctx.font = '16px system-ui, sans-serif'; ctx.fillText(s, W - 16, 24);
     ctx.textAlign = 'center';
+    // pause button (top-right, under the gems)
+    pauseBtn = { x: W - 58, y: 40, w: 42, h: 30 };
+    ctx.fillStyle = 'rgba(19,26,40,.9)'; ctx.strokeStyle = '#26334d'; ctx.lineWidth = 1;
+    rr(pauseBtn.x, pauseBtn.y, pauseBtn.w, pauseBtn.h, 8); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#e8edf5'; ctx.font = '14px system-ui, sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('⏸', pauseBtn.x + pauseBtn.w / 2, pauseBtn.y + pauseBtn.h / 2 + 1);
+    ctx.textAlign = 'center';
+  }
+  function drawPause() {
+    ctx.fillStyle = 'rgba(7,10,18,.68)'; ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = '900 44px system-ui, sans-serif';
+    ctx.shadowColor = 'rgba(217,164,65,.8)'; ctx.shadowBlur = 16;
+    ctx.fillStyle = '#d9a441';
+    ctx.fillText('⏸ PAUSED', W / 2, 204);
+    ctx.shadowBlur = 0;
+    ctx.font = '600 15.5px system-ui, sans-serif'; ctx.fillStyle = '#9fb0c7';
+    ctx.fillText('Service is frozen — needle, garnish and all.', W / 2, 246);
+    resumeBtn = drawButton(W / 2 - 110, 274, 220, 54, '▶ RESUME', '#7c5cff');
+    ctx.fillStyle = '#5f7089'; ctx.font = '600 13px system-ui, sans-serif';
+    ctx.fillText('or press P / Esc', W / 2, 354);
   }
   function drawFloaters() {
     ctx.textAlign = 'center'; ctx.font = '800 17px system-ui, sans-serif';
@@ -1046,6 +1090,7 @@
     drawGarnish();
     drawHUD();
     drawFloaters();
+    if (paused) drawPause();
   }
 
   /* ============================== loop ============================== */
@@ -1053,7 +1098,7 @@
   function frame(ts) {
     var dt = Math.min(0.05, (ts - lastTs) / 1000 || 0);
     lastTs = ts;
-    if (state === 'playing') update(dt);
+    if (state === 'playing' && !paused) update(dt);
     draw();
     requestAnimationFrame(frame);
   }
@@ -1071,23 +1116,30 @@
     var p = toGame(ev);
     if (state === 'menu') { if (inRect(p.x, p.y, menuBtn)) { AU.click(); startService(); } return; }
     if (state === 'over') { if (inRect(p.x, p.y, againBtn)) { AU.click(); startService(); } return; }
+    if (paused) { if (inRect(p.x, p.y, resumeBtn)) { AU.click(); setPaused(false); } return; }
+    if (inRect(p.x, p.y, pauseBtn)) { AU.click(); setPaused(true); return; }
     if (!guest) return;
     if (step === 'pour') beginPour();
     else if (step === 'chill') lockChill();
     else if (step === 'garnish') placeGarnish();
   });
-  canvas.addEventListener('pointerup', function () { if (step === 'pour') endPour(); });
+  canvas.addEventListener('pointerup', function () { if (!paused && step === 'pour') endPour(); });
   window.addEventListener('keydown', function (ev) {
+    if (ev.code === 'KeyP' || ev.code === 'Escape') {
+      if (state === 'playing') { ev.preventDefault(); togglePause(); }
+      return;
+    }
     if (ev.code !== 'Space') return;
     ev.preventDefault();
     if (state !== 'playing') { startService(); return; }
+    if (paused) return;
     if (!guest) return;
     if (step === 'pour') beginPour();
     else if (step === 'chill') lockChill();
     else if (step === 'garnish') placeGarnish();
   });
   window.addEventListener('keyup', function (ev) {
-    if (ev.code === 'Space' && step === 'pour') endPour();
+    if (ev.code === 'Space' && step === 'pour' && !paused) endPour();
   });
 
   /* ============================== test hooks ============================== */
@@ -1095,6 +1147,8 @@
     module.exports = {
       DRINKS: DRINKS,
       startService: startService, update: update,
+      togglePause: togglePause,
+      setPaused: setPaused,
       beginPour: beginPour, endPour: endPour, lockChill: lockChill, placeGarnish: placeGarnish,
       debug: {
         setNeedle: function (v) { needle = v; },
@@ -1104,7 +1158,8 @@
       state: function () {
         return { state: state, earnings: earnings, served: served, rep: rep, guest: guest,
                  step: step, pourOz: pourOz, pourScore: pourScore, chillScore: chillScore,
-                 garnishScore: garnishScore, bestPrecision: bestPrecision, RIM_Y: RIM_Y };
+                 garnishScore: garnishScore, bestPrecision: bestPrecision, RIM_Y: RIM_Y,
+                 paused: paused, elapsed: elapsed, needle: needle, garnishY: garnishY };
       }
     };
   }
