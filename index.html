@@ -728,6 +728,13 @@
   var endStats = null;
   var elapsed = 0;
   var paused = false;
+  var SERVICE_LEN = 120;   /* one service, in seconds — then the lights go up */
+  var RUSH_LEFT = 30;      /* closing-time rush starts this many seconds out */
+  var endReason = '';      /* 'closed' (ran the clock) | 'critics' (3 send-backs) */
+  var rushAnnounced = false;
+  function timeLeft() { return Math.max(0, SERVICE_LEN - elapsed); }
+  function inRush() { return state === 'playing' && timeLeft() <= RUSH_LEFT; }
+  function guestGap() { return inRush() ? 0.6 : 1.4; }
   var pauseBtn = null, resumeBtn = null;
 
   var GLASS = { x: W / 2, top: 300, bot: 452 };
@@ -748,7 +755,7 @@
     state = 'playing';
     earnings = 0; served = 0; rep = 3; precisionSum = 0; bestPrecision = 0;
     floaters = []; endStats = null; betweenT = 0; elapsed = 0;
-    paused = false;
+    paused = false; endReason = ''; rushAnnounced = false;
     playSeconds = 0; statTick = 0;
     newGuest();
     saveStats(function (s) { s.plays += 1; s.lastPlayed = new Date().toISOString(); });
@@ -771,9 +778,10 @@
     if (document.hidden) setPaused(true);
   });
 
-  function endService() {
+  function endService(reason) {
     state = 'over';
-    endStats = { earnings: earnings, served: served,
+    endReason = reason || 'critics';
+    endStats = { earnings: earnings, served: served, reason: endReason,
                  avg: served ? Math.round(precisionSum / served) : 0, best: bestPrecision };
     saveStats(function (s) {
       if (earnings > s.best) { s.best = earnings; s.bestLabel = '$' + earnings + ' earned'; }
@@ -785,8 +793,8 @@
     AU.sendBack();
     rep -= 1;
     addFloater(GLASS.x, 240, '💎 Sent back — ' + why, '#e05656');
-    if (rep <= 0) { endService(); return; }
-    betweenT = 1.4;
+    if (rep <= 0) { endService('critics'); return; }
+    betweenT = guestGap();
     guest = null;
   }
   function serve() {
@@ -795,20 +803,21 @@
     bestPrecision = Math.max(bestPrecision, total);
     if (total >= 50) AU.serve(total);
     var d = guest.drink;
+    var rushTip = inRush() ? 6 : 0;   /* closing-time guests tip extra */
     if (total >= 90) {
-      earnings += d.price + 18; served += 1;
-      addFloater(GLASS.x, 240, '✨ EXQUISITE — ' + total + '/100 · +$' + (d.price + 18), '#ffd94d');
+      earnings += d.price + 18 + rushTip; served += 1;
+      addFloater(GLASS.x, 240, '✨ EXQUISITE — ' + total + '/100 · +$' + (d.price + 18 + rushTip), '#ffd94d');
     } else if (total >= 72) {
-      earnings += d.price + 9; served += 1;
-      addFloater(GLASS.x, 240, '💎 Lovely — ' + total + '/100 · +$' + (d.price + 9), '#7ed492');
+      earnings += d.price + 9 + rushTip; served += 1;
+      addFloater(GLASS.x, 240, '💎 Lovely — ' + total + '/100 · +$' + (d.price + 9 + rushTip), '#7ed492');
     } else if (total >= 50) {
-      earnings += d.price + 3; served += 1;
-      addFloater(GLASS.x, 240, 'Acceptable — ' + total + '/100 · +$' + (d.price + 3), '#9fb0c7');
+      earnings += d.price + 3 + rushTip; served += 1;
+      addFloater(GLASS.x, 240, 'Acceptable — ' + total + '/100 · +$' + (d.price + 3 + rushTip), '#9fb0c7');
     } else {
       sentBack('a ' + total + '/100 will not do');
       return;
     }
-    betweenT = 1.4;
+    betweenT = guestGap();
     guest = null;
   }
   /* ---- step actions (also the input handlers) ---- */
@@ -841,6 +850,11 @@
   }
   function update(dt) {
     elapsed += dt;
+    if (elapsed >= SERVICE_LEN) { endService('closed'); return; }
+    if (inRush() && !rushAnnounced) {
+      rushAnnounced = true;
+      addFloater(GLASS.x, 200, '🌙 LAST ORDERS — closing rush!', '#ffd94d');
+    }
     floaters = floaters.filter(function (f) { f.t += dt; return f.t < f.life; });
     if (betweenT > 0) {
       betweenT -= dt;
@@ -853,7 +867,7 @@
       if (pourOz >= 3) endPour();
     }
     if (step === 'chill') {
-      needle += needleDir * dt * 1.35;
+      needle += needleDir * dt * 1.35 * (inRush() ? 1.45 : 1);
       if (needle > 1) { needle = 1; needleDir = -1; }
       if (needle < 0) { needle = 0; needleDir = 1; }
     }
@@ -995,6 +1009,17 @@
     ctx.fillText('💵 $' + earnings, 16, 22);
     ctx.fillStyle = '#e8edf5'; ctx.font = '700 14.5px system-ui, sans-serif';
     ctx.fillText('🍸 Served: ' + served, 16, 45);
+    // service clock — and the closing rush, when it comes
+    var left = Math.ceil(timeLeft());
+    var clock = '🕐 ' + Math.floor(left / 60) + ':' + ('0' + (left % 60)).slice(-2);
+    ctx.textAlign = 'center';
+    if (inRush()) {
+      ctx.font = '800 16px system-ui, sans-serif'; ctx.fillStyle = '#ffd94d';
+      ctx.fillText('🌙 CLOSING RUSH · ' + clock, W / 2, 24);
+    } else {
+      ctx.font = '700 15px system-ui, sans-serif'; ctx.fillStyle = '#9fb0c7';
+      ctx.fillText(clock, W / 2, 24);
+    }
     ctx.textAlign = 'right';
     var s = '';
     for (var i = 0; i < 3; i++) s += i < rep ? '💎' : '▫️';
@@ -1052,8 +1077,9 @@
     ctx.fillText('Every cocktail is three judged steps: the pour (hold, release on the measure),', W / 2, 222);
     ctx.fillText('the technique (stop the needle in the gold), the garnish (set it on the rim, gently).', W / 2, 246);
     ctx.fillText('Score 90+ for EXQUISITE. Flood a pour or score under 50 and it comes back.', W / 2, 270);
-    ctx.fillText('Three send-backs and the critics close you down.', W / 2, 294);
-    menuBtn = drawButton(W / 2 - 120, 328, 240, 54, 'OPEN THE BAR', '#7c5cff');
+    ctx.fillText('Service runs two minutes — last 30 seconds are the closing rush.', W / 2, 294);
+    ctx.fillText('Three send-backs and the critics close you down early.', W / 2, 318);
+    menuBtn = drawButton(W / 2 - 120, 338, 240, 54, 'OPEN THE BAR', '#7c5cff');
     var all = loadStats(), s = all[GAME_ID];
     if (s && s.best > 0) {
       ctx.fillStyle = '#ffd94d'; ctx.font = '700 14.5px system-ui, sans-serif';
@@ -1069,6 +1095,10 @@
     ctx.fillText('SERVICE OVER', W / 2, 148);
     ctx.shadowBlur = 0;
     if (endStats) {
+      ctx.font = '600 15.5px system-ui, sans-serif'; ctx.fillStyle = '#ffd94d';
+      ctx.fillText(endStats.reason === 'closed'
+        ? '🕐 Closing time — you ran the full service.'
+        : 'The critics had seen enough.', W / 2, 178);
       ctx.font = '700 21px system-ui, sans-serif'; ctx.fillStyle = '#e8edf5';
       ctx.fillText('💵 Earned: $' + endStats.earnings, W / 2, 206);
       ctx.font = '600 16.5px system-ui, sans-serif'; ctx.fillStyle = '#9fb0c7';
@@ -1159,7 +1189,9 @@
         return { state: state, earnings: earnings, served: served, rep: rep, guest: guest,
                  step: step, pourOz: pourOz, pourScore: pourScore, chillScore: chillScore,
                  garnishScore: garnishScore, bestPrecision: bestPrecision, RIM_Y: RIM_Y,
-                 paused: paused, elapsed: elapsed, needle: needle, garnishY: garnishY };
+                 paused: paused, elapsed: elapsed, needle: needle, garnishY: garnishY,
+                 timeLeft: timeLeft(), inRush: inRush(), endReason: endReason,
+                 SERVICE_LEN: SERVICE_LEN };
       }
     };
   }
