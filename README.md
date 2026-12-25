@@ -14,7 +14,9 @@
 - **The technique** — stop the sweeping needle in the gold.
 - **The garnish** — set it down gently, right on the rim.
 - Score **90+ for EXQUISITE**. Flood a pour or score under 50 and the drink comes back.
-- **Three send-backs ends service.**
+- **Service runs two minutes.** The last 30 seconds are the **closing rush**: guests
+  arrive faster, the needle sweeps quicker, and every serve tips extra.
+- **Three send-backs ends service early.**
 
 ## Controls
 
