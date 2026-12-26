@@ -205,6 +205,40 @@ check('10-guest perfect run serves them all', A.state().served === servedBefore 
 G.frames(300);
 check('long run stays clean', A.state().state === 'playing');
 
+/* ---------------- instance 3: service timer + closing rush ---------------- */
+console.log('— timer instance —');
+const V = loadGame();
+const VA = V.api;
+VA.startService();
+check('service opens with the full 2 minutes on the clock',
+  Math.abs(VA.state().timeLeft - VA.state().SERVICE_LEN) < 0.01 && VA.state().SERVICE_LEN === 120);
+check('no rush at the open', VA.state().inRush === false);
+
+/* needle pace before the rush: 1.35/s */
+VA.beginPour(); VA.debug.setPourOz(VA.state().guest.drink.pour); VA.endPour();
+check('reached the needle step (timer instance)', VA.state().step === 'chill');
+VA.debug.setNeedle(0.5); VA.update(0.1);
+check('needle runs at base pace before the rush', Math.abs(Math.abs(VA.state().needle - 0.5) - 0.135) < 1e-6);
+
+/* burn 95 seconds at the needle step: the rush should be on */
+for (let i = 0; i < 95; i++) VA.update(1);
+check('rush is on with 30s or less left', VA.state().inRush === true && VA.state().timeLeft <= 30);
+VA.debug.setNeedle(0.5); VA.update(0.1);
+check('needle runs faster in the rush', Math.abs(Math.abs(VA.state().needle - 0.5) - 0.135 * 1.45) < 1e-6);
+
+/* a perfect serve inside the rush pays the +$6 rush tip */
+const vd = VA.state().guest.drink;
+VA.debug.setNeedle(vd.zone); VA.lockChill();
+VA.debug.setGarnishY(VA.state().RIM_Y); VA.placeGarnish();
+check('perfect serve in the rush pays price + $18 + $6 rush tip',
+  VA.state().earnings === vd.price + 18 + 6 && VA.state().served === 1);
+
+/* run the clock out: service ends at closing time, not by send-backs */
+for (let i = 0; i < 40 && VA.state().state === 'playing'; i++) VA.update(1);
+check('the clock ends the service', VA.state().state === 'over');
+check('ending is closing time, with reputation intact',
+  VA.state().endReason === 'closed' && VA.state().rep === 3);
+
 /* ---------------- instance 2: tap-to-start ---------------- */
 console.log('— tap instance —');
 const T = loadGame();
